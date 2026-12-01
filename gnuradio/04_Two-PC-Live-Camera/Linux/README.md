@@ -137,6 +137,36 @@ sure it stopped, run `./mute_tx.sh` on PC A.
 
 ---
 
+## Optional: boards on Ethernet instead of USB
+
+The same scripts work with the I/Q samples going over Gigabit Ethernet. Prefix
+the usual command with the board's Ethernet address. Nothing else changes.
+
+```bash
+PLUTO_URI=ip:10.10.10.1 ./run_rx.sh      # RX board over Ethernet
+PLUTO_URI=ip:10.10.10.2 ./run_tx.sh      # TX board over Ethernet
+```
+
+Tested setup (both boards and the PC on one gigabit switch):
+
+| Device | Ethernet IP | How it is set |
+|---|---|---|
+| RX board | `10.10.10.1` | `[USB_ETHERNET] ipaddr_eth` in the board's `config.txt` |
+| TX board | `10.10.10.2` | same (or over SSH: `fw_setenv ipaddr_eth 10.10.10.2`) |
+| PC | `10.10.10.3/24` | static address on the PC's Ethernet port |
+
+Result: camera at a steady 10 fps, 1 bad-CRC packet and 0 lost frames in the
+first 300 frames. The PC's Ethernet port carried ~132 Mbps to the TX board and
+~138 Mbps from the RX board (4.096 MSPS × 4 bytes each way); the switch and the
+PC port must be gigabit.
+
+Notes:
+- The board must be on the same switch as the PC, with a fixed IP (there is no
+  DHCP server on a plain switch). Check with `ping 10.10.10.1`.
+- The USB cable can stay connected. `PLUTO_URI` makes the scripts use Ethernet.
+- Each board picks a random Ethernet MAC at boot, so the two clone boards do
+  not clash on the switch.
+
 ## Reading the receiver window
 
 - **Status line** (under the picture): *Complete video frames* should keep
