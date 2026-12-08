@@ -19,6 +19,7 @@ Hardware files, firmware and documentation for the **OpenSourceSDRLab PlutoSky R
 - Tezuka firmware on the PlutoSky R2: <https://blog.opensourcesdrlab.com/archives/plutosky-r2-tezuka-firmware-user-manual>
 - openwifi on the PlutoSky R2: <https://blog.opensourcesdrlab.com/archives/plutosky-r2-openwifi-user-manual>
 - GNU Radio video transmission (QPSK file and live camera links): [docs/GNU-Radio-Video-Transmission.md](docs/GNU-Radio-Video-Transmission.md) ([PDF](docs/GNU-Radio-Video-Transmission.pdf)); flowgraphs in [`gnuradio/`](gnuradio)
+- Bench test of the 40 dB / 2 W attenuator used for cabled TX→RX tests: [docs/Attenuator-Test-40dB.md](docs/Attenuator-Test-40dB.md)
 
 Videos:
 
