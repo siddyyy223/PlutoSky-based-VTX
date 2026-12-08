@@ -4,12 +4,19 @@
 #include <string.h>
 
 /* ---------------- checksums ---------------- */
-uint32_t phy_crc32(const uint8_t *p, size_t n) {
-    uint32_t c = 0xFFFFFFFFu;
-    for (size_t i = 0; i < n; i++) {
-        c ^= p[i];
-        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+static uint32_t crc32_tab[256];
+static int crc32_ready = 0;
+uint32_t phy_crc32(const uint8_t *p, size_t n) {          /* CRC-32/IEEE, table-driven */
+    if (!crc32_ready) {
+        for (uint32_t v = 0; v < 256; v++) {
+            uint32_t c = v;
+            for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+            crc32_tab[v] = c;
+        }
+        crc32_ready = 1;
     }
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; i++) c = (c >> 8) ^ crc32_tab[(c ^ p[i]) & 0xFF];
     return ~c;
 }
 uint16_t phy_crc16(const uint8_t *p, size_t n) {            /* CRC-16/CCITT-FALSE */
@@ -47,8 +54,11 @@ size_t phy_build_frame(uint8_t *out, int type, uint16_t seq, const uint8_t *payl
     uint32_t pc = phy_crc32(p, len);
     p[len] = (uint8_t)(pc >> 24); p[len + 1] = (uint8_t)(pc >> 16); p[len + 2] = (uint8_t)(pc >> 8); p[len + 3] = (uint8_t)pc;
     size_t nscr = PHY_HDR_BYTES + len + 4;
-    uint16_t s = PN15_SEED;
-    for (size_t i = 0; i < nscr; i++) h[i] ^= pn15_byte(&s);
+    /* the PN15 sequence restarts every frame: precompute it once */
+    static uint8_t pn[PHY_HDR_BYTES + PHY_MAX_PAYLOAD + 4];
+    static int pn_ready = 0;
+    if (!pn_ready) { uint16_t s = PN15_SEED; for (size_t i = 0; i < sizeof pn; i++) pn[i] = pn15_byte(&s); pn_ready = 1; }
+    for (size_t i = 0; i < nscr; i++) h[i] ^= pn[i];
     return PHY_SYNC_BYTES + nscr;
 }
 
@@ -67,32 +77,40 @@ void phy_rrc_taps(float *h) {
     for (int i = 0; i < n; i++) h[i] /= (float)sqrt(e);
 }
 
-/* ---------------- modulator (polyphase, double-length circular history) ---------------- */
+/* ---------------- modulator (polyphase RRC via lookup tables) ---------------- */
 void phy_mod_init(phy_mod *m, float scale) {
     memset(m, 0, sizeof(*m));
     float h[PHY_NTAPS]; phy_rrc_taps(h);
     for (int k = 0; k < PHY_SPS; k++)
-        for (int j = 0; j < PHY_NPH; j++) { int t = k + PHY_SPS * j; m->ph[k][j] = t < PHY_NTAPS ? h[t] : 0.f; }
+        for (int g = 0; g < PHY_LUT_GROUPS; g++)
+            for (int v = 0; v < 256; v++) {
+                double acc = 0;
+                for (int b = 0; b < 8; b++) {
+                    int j = 8 * g + b, t = k + PHY_SPS * j;          /* symbol j back, tap index t */
+                    if (j >= PHY_NPH || t >= PHY_NTAPS) continue;
+                    acc += h[t] * ((v >> b) & 1 ? -0.70710678 : 0.70710678);
+                }
+                m->lut[k][g][v] = (int32_t)lrint(acc * scale);
+            }
     m->scale = scale;
 }
-static inline int16_t sat16(float v, long *clip) {
-    if (v > 32767.f) { (*clip)++; return 32767; }
-    if (v < -32767.f) { (*clip)++; return -32767; }
+static inline int16_t sat16i(int32_t v, long *clip) {
+    if (v > 32767) { (*clip)++; return 32767; }
+    if (v < -32767) { (*clip)++; return -32767; }
     return (int16_t)v;
 }
 void phy_mod_symbol(phy_mod *m, int sym, int16_t *iq) {
-    static const float mi[4] = {0.7071f, -0.7071f, 0.7071f, -0.7071f};
-    static const float mq[4] = {0.7071f, 0.7071f, -0.7071f, -0.7071f};
-    m->pos = m->pos == 0 ? PHY_NPH - 1 : m->pos - 1;
-    m->si[m->pos] = m->si[m->pos + PHY_NPH] = mi[sym & 3];
-    m->sq[m->pos] = m->sq[m->pos + PHY_NPH] = mq[sym & 3];
-    const float *wi = m->si + m->pos, *wq = m->sq + m->pos;
+    const uint32_t mask = (PHY_NPH >= 32) ? 0xFFFFFFFFu : ((1u << PHY_NPH) - 1u);
+    m->hi = ((m->hi << 1) | (sym & 1)) & mask;          /* bit set = negative I */
+    m->hq = ((m->hq << 1) | ((sym >> 1) & 1)) & mask;   /* bit set = negative Q */
     for (int k = 0; k < PHY_SPS; k++) {
-        const float *c = m->ph[k];
-        float yi = 0, yq = 0;
-        for (int j = 0; j < PHY_NPH; j++) { yi += c[j] * wi[j]; yq += c[j] * wq[j]; }
-        iq[2 * k] = sat16(yi * m->scale, &m->clipped);
-        iq[2 * k + 1] = sat16(yq * m->scale, &m->clipped);
+        int32_t yi = 0, yq = 0;
+        for (int g = 0; g < PHY_LUT_GROUPS; g++) {
+            yi += m->lut[k][g][(m->hi >> (8 * g)) & 0xFF];
+            yq += m->lut[k][g][(m->hq >> (8 * g)) & 0xFF];
+        }
+        iq[2 * k] = sat16i(yi, &m->clipped);
+        iq[2 * k + 1] = sat16i(yq, &m->clipped);
     }
 }
 void phy_mod_bytes(phy_mod *m, const uint8_t *b, size_t n, int16_t *iq) {

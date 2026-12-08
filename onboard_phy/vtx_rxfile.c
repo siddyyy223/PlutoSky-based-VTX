@@ -17,7 +17,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct { int test; long ok, bad, gaps, first, last; int have_last; } stats_t;
+typedef struct { int test, list; long ok, bad, gaps, first, last; int have_last; } stats_t;
+static long g_samp_pos = 0;   /* input sample count when the current chunk ends (for --list) */
 
 static void on_frame(void *u, int type, uint16_t seq, const uint8_t *p, uint16_t len) {
     stats_t *s = u;
@@ -30,7 +31,11 @@ static void on_frame(void *u, int type, uint16_t seq, const uint8_t *p, uint16_t
     uint16_t rl = vtx_test_len(tseq);
     vtx_test_fill(tseq, ref, rl);
     if (rl == len && !memcmp(ref, p, len)) s->ok++; else s->bad++;
-    if (s->have_last && (uint16_t)(seq - (uint16_t)s->last) != 1) s->gaps += (uint16_t)(seq - (uint16_t)s->last) - 1;
+    if (s->have_last && (uint16_t)(seq - (uint16_t)s->last) != 1) {
+        int miss = (uint16_t)(seq - (uint16_t)s->last) - 1;
+        s->gaps += miss;
+        if (s->list) printf("  gap: %d frame(s) missing before seq %u (near input sample %ld)\n", miss, seq, g_samp_pos);
+    }
     if (!s->have_last) s->first = seq;
     s->last = seq; s->have_last = 1;
 }
@@ -44,6 +49,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--snr")) snr = atof(argv[++i]);
         else if (!strcmp(argv[i], "--gain")) gain = atof(argv[++i]);
         else if (!strcmp(argv[i], "--test")) st.test = 1;
+        else if (!strcmp(argv[i], "--list")) st.list = 1;
     }
     FILE *f = fopen(argv[1], "rb");
     if (!f) { perror(argv[1]); return 1; }
@@ -70,6 +76,7 @@ int main(int argc, char **argv) {
             x[2 * k] = (int16_t)lrint(zi); x[2 * k + 1] = (int16_t)lrint(zq);
             nsamp++;
         }
+        g_samp_pos = nsamp;
         int ns = phy_demod_process(&d, x, (int)n, sym, CH);
         phy_deframer_feed(&fr, sym, ns, on_frame, &st);
     }

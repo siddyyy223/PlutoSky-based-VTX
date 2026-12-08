@@ -41,7 +41,7 @@
 /* ---------------- options ---------------- */
 static const char *o_uri = "local:", *o_group = "239.255.12.34", *o_ifaddr = "0.0.0.0", *o_file = NULL;
 static double o_freq = 2.42e9, o_rate = 2.5e6, o_att = 30.0, o_test_pps = -1;
-static int o_port = 5000, o_no_udp = 0, o_bufsamp = 65536;
+static int o_port = 5000, o_no_udp = 0, o_bufsamp = 65536, o_kbufs = 4;
 static long o_nsym_file = 2000000;
 static float o_scale = 16384.f * 1.2f;   /* DAC int16 full scale 32767; RRC peak ~1.3x */
 
@@ -170,6 +170,8 @@ static int run_radio(void) {
     iio_channel_attr_write_bool(g_txlo, "powerdown", false);
     struct iio_channel *ci = iio_device_find_channel(dac, "voltage0", true), *cq = iio_device_find_channel(dac, "voltage1", true);
     iio_channel_enable(ci); iio_channel_enable(cq);
+    if (iio_device_set_kernel_buffers_count(dac, (unsigned)o_kbufs) < 0)
+        fprintf(stderr, "vtx_tx: could not set %d kernel buffers\n", o_kbufs);
     struct iio_buffer *buf = iio_device_create_buffer(dac, o_bufsamp, false);
     if (!buf) { fprintf(stderr, "vtx_tx: cannot create TX buffer (%s)\n", strerror(errno)); radio_mute(); return 1; }
     /* prime one buffer, then set the requested attenuation and read it back */
@@ -178,22 +180,28 @@ static int run_radio(void) {
     iio_channel_attr_write_double(g_txch, "hardwaregain", -o_att);
     double got = 0; iio_channel_attr_read_double(g_txch, "hardwaregain", &got);
     long long fs_got = 0; iio_channel_attr_read_longlong(g_txch, "sampling_frequency", &fs_got);
-    fprintf(stderr, "vtx_tx: TX %.4f GHz, %.3f Msym/s (%.3f MS/s set, %.3f MS/s read back), attenuation %.2f dB (read back %.2f)\n",
-            o_freq / 1e9, o_rate / 1e6, fs / 1e6, fs_got / 1e6, o_att, -got);
+    fprintf(stderr, "vtx_tx: TX %.4f GHz, %.3f Msym/s (%.3f MS/s set, %.3f MS/s read back), attenuation %.2f dB (read back %.2f), buffers %d x %d samples\n",
+            o_freq / 1e9, o_rate / 1e6, fs / 1e6, fs_got / 1e6, o_att, -got, o_kbufs, o_bufsamp);
     if (fabs(got + o_att) > 0.5) { fprintf(stderr, "vtx_tx: attenuation read-back mismatch, stopping\n"); g_stop = 1; }
     double t0 = now(), tp = t0; long pushed = 1, last_data = 0, last_bytes = 0;
+    double fill_s = 0, push_s = 0; long nloops = 0;
     while (!g_stop) {
+        double ta = now();
         fill_samples((int16_t *)iio_buffer_start(buf), o_bufsamp);
+        double tb = now();
         ssize_t r = iio_buffer_push(buf);
+        double tc = now();
         if (r < 0) { fprintf(stderr, "vtx_tx: push failed (%zd)\n", r); break; }
-        pushed++;
-        double t = now();
+        pushed++; fill_s += tb - ta; push_s += tc - tb; nloops++;
+        double t = tc;
         if (t - tp >= 2.0) {
-            fprintf(stdout, "[vtx_tx] in %ld dgram (%.2f Mbit/s) | sent data %ld (+%ld) idle %ld | %.2f Mbit/s payload | queue %d | dropped %ld | clipped %ld\n",
+            fprintf(stdout, "[vtx_tx] in %ld dgram (%.2f Mbit/s) | sent data %ld (+%ld) idle %ld | %.2f Mbit/s payload | queue %d | dropped %ld | clipped %ld"
+                            " | per buffer: fill %.1f ms push %.1f ms airtime %.1f ms\n",
                     g_rx_dgrams, g_rx_bytes * 8 / (t - t0) / 1e6, g_frames_data, g_frames_data - last_data, g_frames_idle,
-                    (g_bytes_sent - last_bytes) * 8 / (t - tp) / 1e6, g_qn, g_dropped, g_mod.clipped);
+                    (g_bytes_sent - last_bytes) * 8 / (t - tp) / 1e6, g_qn, g_dropped, g_mod.clipped,
+                    1e3 * fill_s / nloops, 1e3 * push_s / nloops, 1e3 * o_bufsamp / fs);
             fflush(stdout);
-            last_data = g_frames_data; last_bytes = g_bytes_sent; tp = t;
+            last_data = g_frames_data; last_bytes = g_bytes_sent; tp = t; fill_s = push_s = 0; nloops = 0;
         }
     }
     radio_mute();
@@ -235,6 +243,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--file") && v) { o_file = v; i++; }
         else if (!strcmp(a, "--nsym") && v) { o_nsym_file = atol(v); i++; }
         else if (!strcmp(a, "--scale") && v) { o_scale = (float)atof(v); i++; }
+        else if (!strcmp(a, "--bufsamp") && v) { o_bufsamp = atoi(v) & ~7; i++; }
+        else if (!strcmp(a, "--kbufs") && v) { o_kbufs = atoi(v); i++; }
         else { fprintf(stderr, "unknown option %s (see the comment at the top of vtx_tx.c)\n", a); return 2; }
     }
     if (o_att < 0 || o_att > 89.75) { fprintf(stderr, "--att must be 0..89.75 dB\n"); return 2; }

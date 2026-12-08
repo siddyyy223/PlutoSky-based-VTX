@@ -42,13 +42,17 @@ void     phy_rrc_taps(float *h);
 /* Build one complete frame into out (>= PHY_MAX_FRAME bytes); returns its length. */
 size_t phy_build_frame(uint8_t *out, int type, uint16_t seq, const uint8_t *payload, uint16_t len);
 
-/* ---- modulator: one symbol in, PHY_SPS complex int16 samples out ---- */
+/* ---- modulator: one symbol in, PHY_SPS complex int16 samples out ----
+ * Lookup-table pulse shaping: QPSK I and Q are each a +-A sequence, so the RRC
+ * output of polyphase branch k is a function of the last PHY_NPH sign bits only.
+ * Those bits are kept in a shift register and split into 8-bit groups; each group
+ * indexes a precomputed table of partial sums. */
+#define PHY_LUT_GROUPS ((PHY_NPH + 7) / 8)
 typedef struct {
-    float ph[PHY_SPS][PHY_NPH];
-    float si[2 * PHY_NPH], sq[2 * PHY_NPH];
-    int   pos;
-    float scale;
-    long  clipped;
+    int32_t  lut[PHY_SPS][PHY_LUT_GROUPS][256];
+    uint32_t hi, hq;          /* sign-bit histories, bit j = symbol j back (1 = negative) */
+    float    scale;
+    long     clipped;
 } phy_mod;
 void phy_mod_init(phy_mod *m, float scale);
 void phy_mod_symbol(phy_mod *m, int sym, int16_t *iq_out /* 2*PHY_SPS */);
